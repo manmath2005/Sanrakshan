@@ -1,23 +1,23 @@
 /**
- * ============================================================================
- * GUARDIAN SMART HELMET - TRANSMITTER UNIT (TRANSMITTER -> APK & BIKE RELAY)
- * Target Hardware: ESP32 DevKit V1 (30-Pin)
- * Power Source: Direct USB 5V
- * ============================================================================
- * SENSOR CONNECTIONS:
- * - ESP32 VIN                        -> Red Rail (+5V)
- * - ESP32 GND                        -> Blue Rail (GND)
- * - MQ-3 Alcohol Sensor (AO/DO)      -> GPIO 34 (ADC1_CH6)
- * - TCRT5000 IR / Proximity (DO)    -> GPIO 13 (INPUT_PULLUP: LOW = Worn)
- * - MPU-6050 6-Axis IMU (I2C):
- *     * VCC                          -> ESP32 VIN (5V) or 3.3V
- *     * GND                          -> ESP32 GND
- *     * SCL                          -> GPIO 22
- *     * SDA                          -> GPIO 21
- *     * AD0                          -> ESP32 GND (Sets I2C Address to 0x68)
- * - Emergency SOS Cancel Button      -> GPIO 4  (INPUT_PULLUP to GND)
- * - Warning Active Piezo Buzzer      -> GPIO 19 (HIGH = Beep)
- * ============================================================================
+- ============================================================================
+- GUARDIAN SMART HELMET - TRANSMITTER UNIT (TRANSMITTER -> APK & BIKE RELAY)
+- Target Hardware: ESP32 DevKit V1 (30-Pin)
+- Power Source: Direct USB 5V
+- ============================================================================
+- SENSOR CONNECTIONS:
+- - ESP32 VIN                        -> Red Rail (+5V)
+- - ESP32 GND                        -> Blue Rail (GND)
+- - MQ-3 Alcohol Sensor (AO/DO)      -> GPIO 34 (ADC1_CH6)
+- - TCRT5000 IR / Proximity (DO)    -> GPIO 13 (INPUT_PULLUP: LOW = Worn)
+- - MPU-6050 6-Axis IMU (I2C):
+-     * VCC                          -> ESP32 VIN (5V) or 3.3V
+-     * GND                          -> ESP32 GND
+-     * SCL                          -> GPIO 22
+-     * SDA                          -> GPIO 21
+-     * AD0                          -> ESP32 GND (Sets I2C Address to 0x68)
+- - Emergency SOS Cancel Button      -> GPIO 4  (INPUT_PULLUP to GND)
+- - Warning Active Piezo Buzzer      -> GPIO 19 (HIGH = Beep)
+- ============================================================================
  */
 
 #include <esp_now.h>
@@ -43,12 +43,12 @@
 
 // 2. MQ-3 Alcohol Sensor Polarity:
 // Set to false for standard MQ-3 AO: clean air = LOW voltage (~200-400 ADC, SOBER).
-// Alcohol vapor exposure = HIGH voltage (rises >2000 ADC, DRUNK).
+// Alcohol vapor exposure = HIGH voltage (rises >1400 ADC, DRUNK).
 #define INVERT_ALCOHOL_POLARITY false
 
 // SAFETY THRESHOLDS
-const int ALCOHOL_THRESHOLD_ADC          = 2000;  // >= 2000 ADC = Heavy Intoxication (clean air ~200-400 ADC stays SOBER & silent)
-const float CRASH_THRESHOLD_G            = 8.00;  // >= 8.00G = High Impact Crash Trigger (only detects heavy 8G+ crashes)
+const int ALCOHOL_THRESHOLD_ADC          = 1400;  // >= 1400 ADC = Alcohol Threshold Trigger (clean air ~200-400 ADC stays SOBER & silent)
+const float CRASH_THRESHOLD_G            = 2.50;  // >= 2.50G = Low Crash Impact Trigger
 const unsigned long CRASH_BUZZER_MAX_MS  = 30000; // Buzzer beeping automatically stops after 30 seconds
 const unsigned long CANCEL_WINDOW_MS     = 3000;  // 3-second grace window to cancel bumps
 
@@ -66,6 +66,11 @@ Adafruit_MPU6050 mpu;
 bool mpuAvailable = false;
 bool rawMpuMode = false;      // True if direct Wire fallback is used (supports all MPU-6050/6500 clones)
 uint8_t activeMpuAddr = 0x68;  // Active I2C address (0x68 or 0x69)
+
+// OPTIONAL MAX17043 I2C BATTERY FUEL GAUGE (0x36 on SDA=21, SCL=22 — Zero Resistors!)
+#define MAX17043_ADDR 0x36
+bool batteryGaugeAvailable = false;
+int helmetBatteryPct = -1;     // -1 = No fuel gauge attached, 0..100 = Real battery %
 
 bool isCrashAlertActive = false;
 unsigned long crashDetectedTime = 0;
@@ -216,7 +221,7 @@ bool rawMpuWake(uint8_t addr) {
   activeMpuAddr = addr;
   rawMpuMode = true;
   mpuAvailable = true;
-  Serial.printf("✅ Direct Wire I2C MPU Initialized at 0x%02X (Range: ±16G for 8G+ crash detection).\n", addr);
+  Serial.printf("✅ Direct Wire I2C MPU Initialized at 0x%02X (Range: ±16G for 2.5G+ crash detection).\n", addr);
   return true;
 }
 
@@ -248,6 +253,39 @@ bool initMpuSensor(byte hintAddr = 0) {
   return false;
 }
 
+bool initBatteryGauge() {
+  Wire.beginTransmission(MAX17043_ADDR);
+  if (Wire.endTransmission() != 0) {
+    batteryGaugeAvailable = false;
+    helmetBatteryPct = -1;
+    Serial.println("ℹ️  MAX17043 Battery Fuel Gauge (0x36) not detected (reporting b:-1).");
+    return false;
+  }
+  // Quick-start command (register 0x06 = 0x4000)
+  Wire.beginTransmission(MAX17043_ADDR);
+  Wire.write(0x06);
+  Wire.write(0x40);
+  Wire.write(0x00);
+  Wire.endTransmission();
+  batteryGaugeAvailable = true;
+  Serial.println("✅ MAX17043 I2C Battery Fuel Gauge Initialized at 0x36 (Zero-Resistor SOC).");
+  return true;
+}
+
+void readBatteryGauge() {
+  if (!batteryGaugeAvailable) return;
+  Wire.beginTransmission(MAX17043_ADDR);
+  Wire.write(0x04); // SOC register
+  if (Wire.endTransmission(false) == 0 && Wire.requestFrom((uint8_t)MAX17043_ADDR, (uint8_t)2) == 2) {
+    uint8_t msb = Wire.read();
+    Wire.read(); // fractional LSB unused for integer %
+    int pct = (int)msb;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    helmetBatteryPct = pct;
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   delay(1000);
@@ -270,6 +308,8 @@ void setup() {
   recoverI2CBus();
   byte detectedAddr = scanI2CBus();
   initMpuSensor(detectedAddr);
+  initBatteryGauge();
+  readBatteryGauge();
 
   // 4. Wi-Fi Station Mode for ESP-NOW (Disable power save for BLE coexistence)
   WiFi.mode(WIFI_STA);
@@ -364,14 +404,14 @@ void loop() {
   }
 
   // -------------------------------------------------------------
-  // 2. CRASH IMPACT DETECTION LOGIC (>= 4.0G & 30s BUZZER TIMEOUT)
+  // 2. CRASH IMPACT DETECTION LOGIC (>= 2.5G & 30s BUZZER TIMEOUT)
   // -------------------------------------------------------------
   if (totalG >= CRASH_THRESHOLD_G && !sosTransmittedToApp) {
     isCrashAlertActive = true;
     sosTransmittedToApp = true;
     crashBuzzerStartTime = millis(); // Start 30-second buzzer timer
     if (totalG > peakImpactG) peakImpactG = totalG;
-    Serial.printf("\n💥 [CRASH DETECTED] Force: %.2fG (>= 8.0G)! SOS Triggered! Buzzer active for 30s.\n", totalG);
+    Serial.printf("\n💥 [CRASH DETECTED] Force: %.2fG (>= 2.5G)! SOS Triggered! Buzzer active for 30s.\n", totalG);
   } else if (isCrashAlertActive || sosTransmittedToApp) {
     if (totalG > peakImpactG) peakImpactG = totalG;
   }
@@ -456,19 +496,27 @@ void loop() {
     esp_now_send(receiverMAC, (uint8_t *) &currentPacket, sizeof(currentPacket));
   }
 
+  // Periodically read MAX17043 battery SOC every 2 seconds (if attached)
+  static unsigned long lastBattRead = 0;
+  if (batteryGaugeAvailable && (millis() - lastBattRead >= 2000)) {
+    lastBattRead = millis();
+    readBatteryGauge();
+  }
+
   // -------------------------------------------------------------
   // 5. STREAM CONTINUOUS TELEMETRY TO PHONE APK / SITE (BLE @ 6Hz)
   // -------------------------------------------------------------
   bool isClientConnected = deviceConnected || (pServer != NULL && pServer->getConnectedCount() > 0);
 
   if (pCharacteristic != NULL) {
-    char jsonBuffer[64];
+    char jsonBuffer[80];
     snprintf(jsonBuffer, sizeof(jsonBuffer),
-             "{\"h\":%d,\"a\":%d,\"g\":%.2f,\"c\":%d}\n",
+             "{\"h\":%d,\"a\":%d,\"g\":%.2f,\"c\":%d,\"b\":%d}\n",
              helmetWorn ? 1 : 0,
              alcoholRaw,
              reportedG,
-             sosTransmittedToApp ? 1 : 0);
+             sosTransmittedToApp ? 1 : 0,
+             helmetBatteryPct);
 
     // ALWAYS update characteristic value so any BLE Read returns live data!
     pCharacteristic->setValue((uint8_t*)jsonBuffer, strlen(jsonBuffer));
