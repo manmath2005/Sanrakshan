@@ -67,11 +67,6 @@ bool mpuAvailable = false;
 bool rawMpuMode = false;      // True if direct Wire fallback is used (supports all MPU-6050/6500 clones)
 uint8_t activeMpuAddr = 0x68;  // Active I2C address (0x68 or 0x69)
 
-// OPTIONAL MAX17043 I2C BATTERY FUEL GAUGE (0x36 on SDA=21, SCL=22 — Zero Resistors!)
-#define MAX17043_ADDR 0x36
-bool batteryGaugeAvailable = false;
-int helmetBatteryPct = -1;     // -1 = No fuel gauge attached, 0..100 = Real battery %
-
 bool isCrashAlertActive = false;
 unsigned long crashDetectedTime = 0;
 bool sosTransmittedToApp = false;
@@ -253,39 +248,6 @@ bool initMpuSensor(byte hintAddr = 0) {
   return false;
 }
 
-bool initBatteryGauge() {
-  Wire.beginTransmission(MAX17043_ADDR);
-  if (Wire.endTransmission() != 0) {
-    batteryGaugeAvailable = false;
-    helmetBatteryPct = -1;
-    Serial.println("ℹ️  MAX17043 Battery Fuel Gauge (0x36) not detected (reporting b:-1).");
-    return false;
-  }
-  // Quick-start command (register 0x06 = 0x4000)
-  Wire.beginTransmission(MAX17043_ADDR);
-  Wire.write(0x06);
-  Wire.write(0x40);
-  Wire.write(0x00);
-  Wire.endTransmission();
-  batteryGaugeAvailable = true;
-  Serial.println("✅ MAX17043 I2C Battery Fuel Gauge Initialized at 0x36 (Zero-Resistor SOC).");
-  return true;
-}
-
-void readBatteryGauge() {
-  if (!batteryGaugeAvailable) return;
-  Wire.beginTransmission(MAX17043_ADDR);
-  Wire.write(0x04); // SOC register
-  if (Wire.endTransmission(false) == 0 && Wire.requestFrom((uint8_t)MAX17043_ADDR, (uint8_t)2) == 2) {
-    uint8_t msb = Wire.read();
-    Wire.read(); // fractional LSB unused for integer %
-    int pct = (int)msb;
-    if (pct < 0) pct = 0;
-    if (pct > 100) pct = 100;
-    helmetBatteryPct = pct;
-  }
-}
-
 void setup() {
   Serial.begin(115200);
   delay(1000);
@@ -308,8 +270,6 @@ void setup() {
   recoverI2CBus();
   byte detectedAddr = scanI2CBus();
   initMpuSensor(detectedAddr);
-  initBatteryGauge();
-  readBatteryGauge();
 
   // 4. Wi-Fi Station Mode for ESP-NOW (Disable power save for BLE coexistence)
   WiFi.mode(WIFI_STA);
@@ -496,27 +456,19 @@ void loop() {
     esp_now_send(receiverMAC, (uint8_t *) &currentPacket, sizeof(currentPacket));
   }
 
-  // Periodically read MAX17043 battery SOC every 2 seconds (if attached)
-  static unsigned long lastBattRead = 0;
-  if (batteryGaugeAvailable && (millis() - lastBattRead >= 2000)) {
-    lastBattRead = millis();
-    readBatteryGauge();
-  }
-
   // -------------------------------------------------------------
   // 5. STREAM CONTINUOUS TELEMETRY TO PHONE APK / SITE (BLE @ 6Hz)
   // -------------------------------------------------------------
   bool isClientConnected = deviceConnected || (pServer != NULL && pServer->getConnectedCount() > 0);
 
   if (pCharacteristic != NULL) {
-    char jsonBuffer[80];
+    char jsonBuffer[64];
     snprintf(jsonBuffer, sizeof(jsonBuffer),
-             "{\"h\":%d,\"a\":%d,\"g\":%.2f,\"c\":%d,\"b\":%d}\n",
+             "{\"h\":%d,\"a\":%d,\"g\":%.2f,\"c\":%d}\n",
              helmetWorn ? 1 : 0,
              alcoholRaw,
              reportedG,
-             sosTransmittedToApp ? 1 : 0,
-             helmetBatteryPct);
+             sosTransmittedToApp ? 1 : 0);
 
     // ALWAYS update characteristic value so any BLE Read returns live data!
     pCharacteristic->setValue((uint8_t*)jsonBuffer, strlen(jsonBuffer));

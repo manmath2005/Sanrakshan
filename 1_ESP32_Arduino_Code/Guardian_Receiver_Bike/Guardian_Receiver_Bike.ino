@@ -10,14 +10,9 @@
 
 #include <esp_now.h>
 #include <WiFi.h>
-#include <esp_wifi.h>
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
-#include <BLEDevice.h>
-#include <BLEServer.h>
-#include <BLEUtils.h>
-#include <BLE2902.h>
 
 // PIN ASSIGNMENTS
 #define IGNITION_SWITCH_PIN 4   // Temporary Ignition Key Switch (INPUT_PULLUP to GND)
@@ -29,20 +24,8 @@
 #define RELAY_OFF  HIGH         // Floats pin (Open-Drain) -> Relay turns OFF (Motor Stops)
 
 // SAFETY THRESHOLDS
-const int ALCOHOL_THRESHOLD_ADC       = 1400;  // >= 1400 ADC = Intoxicated / Engine Locked (Matches Helmet TX)
+const int ALCOHOL_THRESHOLD_ADC       = 800;   // >= 800 ADC = Intoxicated / Engine Locked
 const unsigned long HELMET_TIMEOUT_MS = 2500;  // Lock motor if helmet signal is lost
-const unsigned long EMERGENCY_BYPASS_DURATION_MS = 30UL * 60UL * 1000UL; // 30-min single-ride emergency bypass
-
-// BLE DEFINITIONS FOR EMERGENCY BATTERY BYPASS (Distinct from Helmet "Guardian_Helmet")
-#define BIKE_BLE_NAME          "Guardian_Bike_RX"
-#define BIKE_SERVICE_UUID      "5fafc201-1fb5-459e-8fcc-c5c9c331914b"
-#define BIKE_CHAR_UUID         "ceb5483e-36e1-4688-b7f5-ea07361b26a8"
-
-BLEServer* pBikeServer = NULL;
-BLECharacteristic* pBikeCharacteristic = NULL;
-bool bikeBleConnected = false;
-bool emergencyBypassActive = false;
-unsigned long emergencyBypassStartMs = 0;
 
 // PAIRED HELMET TRANSMITTER MAC ADDRESS (00:70:07:E6:F4:68)
 const uint8_t transmitterMAC[] = {0x00, 0x70, 0x07, 0xE6, 0xF4, 0x68};
@@ -84,82 +67,11 @@ void OnDataRecv(const uint8_t *mac, const uint8_t *incomingData, int len) {
 
     // Instant Zero-Delay Crash Cutoff (< 5ms)
     if (helmetData.isCrashTriggered) {
-      emergencyBypassActive = false;
       digitalWrite(MOTOR_PIN, RELAY_OFF);
       digitalWrite(STATUS_LED_PIN, LOW);
       motorRunning = false;
     }
   }
-}
-
-class BikeServerCallbacks : public BLEServerCallbacks {
-  void onConnect(BLEServer* pServer) {
-    bikeBleConnected = true;
-    Serial.println("📱 [BIKE BLE] Guardian APK connected for Emergency Bypass check.");
-  }
-  void onConnect(BLEServer* pServer, esp_ble_gatts_cb_param_t* param) {
-    bikeBleConnected = true;
-    Serial.println("📱 [BIKE BLE] Guardian APK connected (Core 3.x).");
-  }
-  void onDisconnect(BLEServer* pServer) {
-    bikeBleConnected = false;
-    Serial.println("📱 [BIKE BLE] APK disconnected. Restarting advertising...");
-    delay(80);
-    BLEDevice::startAdvertising();
-  }
-  void onDisconnect(BLEServer* pServer, esp_ble_gatts_cb_param_t* param) {
-    bikeBleConnected = false;
-    Serial.println("📱 [BIKE BLE] APK disconnected (Core 3.x). Restarting advertising...");
-    delay(80);
-    BLEDevice::startAdvertising();
-  }
-};
-
-class BikeCharCallbacks : public BLECharacteristicCallbacks {
-  void onWrite(BLECharacteristic* pChar) {
-    String cmd = String(pChar->getValue().c_str());
-    cmd.trim();
-    Serial.printf("🔐 [BIKE BLE] Received command: %s\n", cmd.c_str());
-
-    if (cmd.startsWith("BYPASS_ON:GUARDIAN_LOW_BATT")) {
-      emergencyBypassActive = true;
-      emergencyBypassStartMs = millis();
-      pChar->setValue("BYPASS_ACTIVE");
-      pChar->notify();
-      Serial.println("⚡ [EMERGENCY BYPASS] Activated for 30 minutes (Helmet battery dead/low).");
-    } else if (cmd == "BYPASS_OFF") {
-      emergencyBypassActive = false;
-      pChar->setValue("BYPASS_OFF");
-      pChar->notify();
-      Serial.println("🔒 [EMERGENCY BYPASS] Deactivated by APK.");
-    }
-  }
-};
-
-void initBikeBLE() {
-  BLEDevice::init(BIKE_BLE_NAME);
-  pBikeServer = BLEDevice::createServer();
-  pBikeServer->setCallbacks(new BikeServerCallbacks());
-
-  BLEService* pService = pBikeServer->createService(BIKE_SERVICE_UUID);
-  pBikeCharacteristic = pService->createCharacteristic(
-    BIKE_CHAR_UUID,
-    BLECharacteristic::PROPERTY_READ |
-    BLECharacteristic::PROPERTY_WRITE |
-    BLECharacteristic::PROPERTY_NOTIFY
-  );
-  pBikeCharacteristic->addDescriptor(new BLE2902());
-  pBikeCharacteristic->setCallbacks(new BikeCharCallbacks());
-  pBikeCharacteristic->setValue("LOCKED");
-
-  pService->start();
-  BLEAdvertising* pAdvertising = BLEDevice::getAdvertising();
-  pAdvertising->addServiceUUID(BIKE_SERVICE_UUID);
-  pAdvertising->setScanResponse(true);
-  pAdvertising->setMinPreferred(0x12);
-  pAdvertising->setMaxPreferred(0x40);
-  BLEDevice::startAdvertising();
-  Serial.println("📡 [BIKE BLE] Advertising 'Guardian_Bike_RX' for Emergency Battery Bypass.");
 }
 
 void updateOledDisplay(bool switchOn, bool isDrunk, bool isSafe, const char* lockReason) {
@@ -233,9 +145,8 @@ void setup() {
     Serial.println("ℹ️  OLED Display not detected (operating in standalone mode).");
   }
 
-  // 3. Initialize ESP-NOW Radio (Disable Wi-Fi power save for clean BLE coexistence)
+  // 3. Initialize ESP-NOW Radio
   WiFi.mode(WIFI_STA);
-  esp_wifi_set_ps(WIFI_PS_NONE);
   WiFi.disconnect();
 
   Serial.print("📡 Receiver MAC Address (Put this in Transmitter): ");
@@ -249,9 +160,6 @@ void setup() {
                   transmitterMAC[3], transmitterMAC[4], transmitterMAC[5]);
     esp_now_register_recv_cb(OnDataRecv);
   }
-
-  // 4. Initialize BLE Peripheral for Emergency Battery Bypass
-  initBikeBLE();
 
   Serial.println("🚀 Receiver Ready. Turn switch ON when wearing helmet & sober to start motor.\n");
 }
@@ -273,19 +181,8 @@ void loop() {
   bool isDrunk         = helmetConnected && (helmetData.alcoholAdc >= ALCOHOL_THRESHOLD_ADC);
   bool isCrash         = helmetConnected && helmetData.isCrashTriggered;
 
-  // Auto-expire 30-min Emergency Bypass, or auto-resume normal Helmet Interlock if valid helmet returns
-  if (emergencyBypassActive) {
-    if (isCrash || (now - emergencyBypassStartMs >= EMERGENCY_BYPASS_DURATION_MS)) {
-      emergencyBypassActive = false;
-      Serial.println("🔒 [EMERGENCY BYPASS] Expired or cancelled by crash.");
-    } else if (helmetConnected && helmetWorn && !isDrunk) {
-      emergencyBypassActive = false;
-      Serial.println("🪖 [EMERGENCY BYPASS] Live sober helmet detected — resuming normal interlock.");
-    }
-  }
-
-  // Safe condition: Switch ON + No Crash + ((Helmet Worn + Sober) OR Emergency Bypass Active)
-  bool safeToRun = switchOn && !isCrash && ((helmetWorn && !isDrunk) || emergencyBypassActive);
+  // Safe condition: Switch is ON + Helmet Worn + Sober + No Crash + Helmet Signal Alive
+  bool safeToRun = switchOn && helmetWorn && !isDrunk && !isCrash;
 
   const char* lockReason = "SAFE";
 
@@ -298,7 +195,7 @@ void loop() {
       digitalWrite(MOTOR_PIN, RELAY_ON);
       digitalWrite(STATUS_LED_PIN, HIGH);
       motorRunning = true;
-      lockReason = emergencyBypassActive ? "BYPASS" : "RUN";
+      lockReason = "RUN";
     } else {
       // SWITCH IS ON, BUT SAFETY FAILED -> KEEP MOTOR OFF
       digitalWrite(MOTOR_PIN, RELAY_OFF);

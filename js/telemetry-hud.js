@@ -196,17 +196,12 @@ export function updateTelemetry(telemetry, riderProfile) {
   const relayBadge = document.getElementById('relay-badge');
   const relayIcon = document.getElementById('relay-indicator-icon');
   if (relayStatus && relayBadge) {
-    // Ignition relay requires (BLE active + helmet worn + sober) OR Emergency Battery Bypass, and no crash
-    const isBypassActive = sensors.emergencyBypassActive === true;
-    const isSafe = (isBleActive && isHelmetPhysicallyWorn && (sensors.alcoholAdc !== undefined ? sensors.alcoholAdc < 2000 : true) || isBypassActive) && (!alerts || !alerts.isCrashDetected);
+    // Ignition relay must require BLE active + helmet worn + sober (< 2200 ADC) + no crash
+    const isSafe = isBleActive && isHelmetPhysicallyWorn && (sensors.alcoholAdc !== undefined ? sensors.alcoholAdc < 2000 : true) && (!alerts || !alerts.isCrashDetected);
     const isRelayOn = isSafe && (sensors.ignitionRelay === true || sensors.ignitionRelay === 1);
-    relayStatus.textContent = isBypassActive && isRelayOn
-      ? 'EMERGENCY BATTERY BYPASS ACTIVE (30M)'
-      : (isRelayOn ? 'STARTER ENGINE IGNITION ENABLED' : 'STARTER ENGINE IGNITION OFF');
-    relayStatus.className = isBypassActive && isRelayOn
-      ? 'text-xs font-bold text-amber-400'
-      : (isRelayOn ? 'text-xs font-bold text-emerald-400' : 'text-xs font-bold text-red-400');
-    relayBadge.textContent = isBypassActive && isRelayOn ? 'BYPASS (ON)' : (isRelayOn ? 'RUNNING (ON)' : 'LOCKED (OFF)');
+    relayStatus.textContent = isRelayOn ? 'STARTER ENGINE IGNITION ENABLED' : 'STARTER ENGINE IGNITION OFF';
+    relayStatus.className = isRelayOn ? 'text-xs font-bold text-emerald-400' : 'text-xs font-bold text-red-400';
+    relayBadge.textContent = isRelayOn ? 'RUNNING (ON)' : 'LOCKED (OFF)';
     relayBadge.className = isRelayOn 
       ? 'text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 uppercase' 
       : 'text-[10px] font-bold px-2.5 py-1 rounded-full bg-red-500/20 text-red-400 border border-red-500/40 uppercase';

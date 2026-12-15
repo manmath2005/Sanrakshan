@@ -8,16 +8,8 @@ import android.app.Service;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothGatt;
-import android.bluetooth.BluetoothGattCallback;
 import android.bluetooth.BluetoothGattCharacteristic;
-import android.bluetooth.BluetoothGattService;
-import android.bluetooth.BluetoothProfile;
 import android.bluetooth.le.BluetoothLeScanner;
-import android.bluetooth.le.ScanCallback;
-import android.bluetooth.le.ScanRecord;
-import android.bluetooth.le.ScanResult;
-import android.os.ParcelUuid;
-import java.util.UUID;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -82,109 +74,6 @@ public class HelmetTrackingService extends Service implements LocationListener, 
     private boolean isHelmetWorn = false;
     private int currentAlcohol = 0;
     private boolean isBleConnected = false;
-    private int helmetBatteryPct = -1;       // -1 = No fuel gauge attached, 0..100 = Real %
-    private int lastKnownBatteryPct = -1;
-    private boolean isEmergencyBypassActive = false;
-    private long emergencyBypassExpiresAt = 0;
-    private boolean emergencyBypassUsed = false;
-
-    private static final UUID BIKE_SERVICE_UUID = UUID.fromString("5fafc201-1fb5-459e-8fcc-c5c9c331914b");
-    private static final UUID BIKE_CHAR_UUID    = UUID.fromString("ceb5483e-36e1-4688-b7f5-ea07361b26a8");
-    private BluetoothGatt bikeBypassGatt;
-    private BikeBypassScanCallback bikeBypassScanCallback;
-    private boolean isBikeBypassScanning = false;
-
-    private static class BikeBypassScanCallback extends ScanCallback {
-        private final java.lang.ref.WeakReference<HelmetTrackingService> serviceRef;
-        private final boolean enable;
-        BikeBypassScanCallback(HelmetTrackingService svc, boolean enable) {
-            this.serviceRef = new java.lang.ref.WeakReference<>(svc);
-            this.enable = enable;
-        }
-        @Override
-        public void onScanResult(int callbackType, ScanResult result) {
-            HelmetTrackingService svc = serviceRef.get();
-            if (svc == null || result == null || result.getDevice() == null) return;
-            BluetoothDevice dev = result.getDevice();
-            ScanRecord rec = result.getScanRecord();
-            String name = null;
-            try { name = dev.getName(); } catch (SecurityException ignored) {}
-            if (name == null && rec != null) name = rec.getDeviceName();
-
-            boolean matchName = (name != null && name.toLowerCase().contains("guardian_bike"));
-            boolean matchUuid = false;
-            if (rec != null && rec.getServiceUuids() != null) {
-                for (ParcelUuid pu : rec.getServiceUuids()) {
-                    if (pu != null && BIKE_SERVICE_UUID.equals(pu.getUuid())) {
-                        matchUuid = true;
-                        break;
-                    }
-                }
-            }
-            if (!matchName && !matchUuid) return;
-            svc.onBikeBypassDeviceFound(dev, this, enable);
-        }
-        @Override
-        public void onScanFailed(int errorCode) {
-            HelmetTrackingService svc = serviceRef.get();
-            if (svc != null) {
-                svc.isBikeBypassScanning = false;
-                svc.broadcastBypassStatus("Bike scan failed (code " + errorCode + ")");
-            }
-        }
-    }
-
-    private static class BikeBypassGattCallback extends BluetoothGattCallback {
-        private final java.lang.ref.WeakReference<HelmetTrackingService> serviceRef;
-        private final boolean enable;
-        BikeBypassGattCallback(HelmetTrackingService svc, boolean enable) {
-            this.serviceRef = new java.lang.ref.WeakReference<>(svc);
-            this.enable = enable;
-        }
-        @Override
-        public void onConnectionStateChange(BluetoothGatt gatt, int status, int newState) {
-            HelmetTrackingService svc = serviceRef.get();
-            if (newState == BluetoothProfile.STATE_CONNECTED) {
-                try { gatt.discoverServices(); } catch (SecurityException ignored) {}
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                try { gatt.close(); } catch (Exception ignored) {}
-                if (svc != null && svc.bikeBypassGatt == gatt) svc.bikeBypassGatt = null;
-            }
-        }
-        @Override
-        public void onServicesDiscovered(BluetoothGatt gatt, int status) {
-            HelmetTrackingService svc = serviceRef.get();
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                if (svc != null) svc.broadcastBypassStatus("Bike BLE service discovery failed.");
-                try { gatt.disconnect(); } catch (Exception ignored) {}
-                return;
-            }
-            BluetoothGattService bsvc = gatt.getService(BIKE_SERVICE_UUID);
-            BluetoothGattCharacteristic ch = (bsvc != null) ? bsvc.getCharacteristic(BIKE_CHAR_UUID) : null;
-            if (ch == null) {
-                if (svc != null) svc.broadcastBypassStatus("Bike bypass characteristic not found.");
-                try { gatt.disconnect(); } catch (Exception ignored) {}
-                return;
-            }
-            String cmd = enable ? "BYPASS_ON:GUARDIAN_LOW_BATT" : "BYPASS_OFF";
-            try {
-                if (Build.VERSION.SDK_INT >= 33) {
-                    gatt.writeCharacteristic(ch, cmd.getBytes(), BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
-                } else {
-                    ch.setValue(cmd.getBytes());
-                    gatt.writeCharacteristic(ch);
-                }
-            } catch (SecurityException ignored) {}
-        }
-        @Override
-        public void onCharacteristicWrite(BluetoothGatt gatt, BluetoothGattCharacteristic ch, int status) {
-            HelmetTrackingService svc = serviceRef.get();
-            if (svc != null) {
-                svc.onBikeBypassWriteComplete(status == BluetoothGatt.GATT_SUCCESS, enable, status);
-            }
-            try { gatt.disconnect(); } catch (Exception ignored) {}
-        }
-    }
 
     public void setBleConnected(boolean connected) {
         this.isBleConnected = connected;
@@ -193,33 +82,6 @@ public class HelmetTrackingService extends Service implements LocationListener, 
             this.currentAlcohol = 0;
             this.currentGForce = 1.0;
         }
-        broadcastBypassStatus(connected ? "Helmet connected" : "Helmet offline / disconnected");
-    }
-
-    public boolean isBypassEligible() {
-        if (isBleConnected) {
-            // Eligible ONLY if fuel gauge reports <= 15%
-            return (helmetBatteryPct >= 0 && helmetBatteryPct <= 15);
-        } else {
-            // Helmet completely dead/offline: eligible if no fuel gauge (-1) or last known <= 15%
-            return (lastKnownBatteryPct == -1 || lastKnownBatteryPct <= 15);
-        }
-    }
-
-    public void broadcastBypassStatus(String note) {
-        if (isEmergencyBypassActive && System.currentTimeMillis() > emergencyBypassExpiresAt) {
-            isEmergencyBypassActive = false;
-        }
-        Intent intent = new Intent("HELMET_BYPASS_STATUS");
-        intent.setPackage(getPackageName());
-        intent.putExtra("BATTERY_PCT", helmetBatteryPct);
-        intent.putExtra("LAST_BATTERY_PCT", lastKnownBatteryPct);
-        intent.putExtra("HELMET_CONNECTED", isBleConnected);
-        intent.putExtra("ELIGIBLE", isBypassEligible());
-        intent.putExtra("BYPASS_ACTIVE", isEmergencyBypassActive);
-        intent.putExtra("EXPIRES_AT", emergencyBypassExpiresAt);
-        intent.putExtra("NOTE", note != null ? note : "");
-        sendBroadcast(intent);
     }
 
     public boolean isBleConnected() {
@@ -261,7 +123,6 @@ public class HelmetTrackingService extends Service implements LocationListener, 
         SharedPreferences prefs = getSharedPreferences("SmartHelmetPrefs", Context.MODE_PRIVATE);
         serverUrl = prefs.getString("SERVER_URL", "https://sanrakshan-eight.vercel.app");
         sensitivityThresholdG = prefs.getFloat("SENSITIVITY_G", 8.0f);
-        lastKnownBatteryPct = prefs.getInt("LAST_HELMET_BATT_PCT", -1);
 
         // Acquire partial wake lock to keep background CPU running and prevent BLE freeze when phone is locked
         try {
@@ -378,14 +239,6 @@ public class HelmetTrackingService extends Service implements LocationListener, 
                 boolean isLocked = currentAlcohol >= 2000;
                 Log.i(TAG, "🍺 Breath alcohol updated to " + currentAlcohol + " ADC (Ignition " + (isLocked ? "LOCKED" : "UNLOCKED") + ")");
                 dispatchTelemetryToServer(false);
-            }
-
-            if ("TRIGGER_EMERGENCY_BYPASS".equals(intent.getAction())) {
-                triggerEmergencyBikeBypass(true);
-            } else if ("CANCEL_EMERGENCY_BYPASS".equals(intent.getAction())) {
-                triggerEmergencyBikeBypass(false);
-            } else if ("QUERY_BYPASS_STATUS".equals(intent.getAction())) {
-                broadcastBypassStatus("Status synced");
             }
         }
         return START_STICKY;
@@ -811,7 +664,6 @@ public class HelmetTrackingService extends Service implements LocationListener, 
             int alcohol = 0;
             boolean helmet = false;
             double gForce = currentGForce;
-            int batt = helmetBatteryPct;
 
             if (rawJson.startsWith("{")) {
                 try {
@@ -827,8 +679,6 @@ public class HelmetTrackingService extends Service implements LocationListener, 
                         helmet = false;
                     }
                     gForce = json.optDouble("gForce", json.optDouble("g", 1.0));
-                    if (json.has("b")) batt = json.optInt("b", -1);
-                    else if (json.has("battery")) batt = json.optInt("battery", -1);
                 } catch (Exception parseEx) {
                     // Fallback regex extraction if JSON was truncated by small MTU
                     if (rawJson.contains("\"helmet\":false") || rawJson.contains("\"h\":0") || rawJson.contains("\"h\":false")) helmet = false;
@@ -859,13 +709,6 @@ public class HelmetTrackingService extends Service implements LocationListener, 
             isHelmetWorn = helmet;
             currentAlcohol = alcohol;
             currentGForce = gForce;
-            helmetBatteryPct = batt;
-            if (batt >= 0) {
-                lastKnownBatteryPct = batt;
-                getSharedPreferences("SmartHelmetPrefs", Context.MODE_PRIVATE).edit()
-                    .putInt("LAST_HELMET_BATT_PCT", batt)
-                    .apply();
-            }
 
             // Build canonical JSON for UI & website
             JSONObject canonical = new JSONObject();
@@ -873,14 +716,11 @@ public class HelmetTrackingService extends Service implements LocationListener, 
             canonical.put("alcohol", currentAlcohol);
             canonical.put("gForce", currentGForce);
             canonical.put("crash", crash);
-            canonical.put("battery", helmetBatteryPct);
-            canonical.put("bypassActive", isEmergencyBypassActive);
 
             Intent intent = new Intent("HELMET_TELEMETRY_UPDATE");
             intent.setPackage(getPackageName());
             intent.putExtra("DATA", canonical.toString());
             sendBroadcast(intent);
-            broadcastBypassStatus(null);
 
             dispatchTelemetryToServer(crash);
 
@@ -1121,10 +961,7 @@ public class HelmetTrackingService extends Service implements LocationListener, 
             sens.put("gForceY", isBleConnected ? 0.98 : 0.0);
             sens.put("gForceZ", isBleConnected ? 0.05 : 0.0);
             sens.put("vibrationLevel", (isCrash ? "CRASH" : "NORMAL"));
-            sens.put("ignitionRelay", isIgnitionActive || isEmergencyBypassActive);
-            sens.put("helmetBatteryPct", helmetBatteryPct);
-            sens.put("emergencyBypassActive", isEmergencyBypassActive);
-            sens.put("emergencyBypassUsed", emergencyBypassUsed);
+            sens.put("ignitionRelay", isIgnitionActive);
             root.put("sensors", sens);
 
             JSONObject alerts = new JSONObject();
@@ -1151,94 +988,6 @@ public class HelmetTrackingService extends Service implements LocationListener, 
         intent.setPackage(getPackageName());
         intent.putExtra("STATUS", status);
         sendBroadcast(intent);
-    }
-
-    // ─────────────────────────────────────────────────────────────────────────
-    // EMERGENCY BIKE BYPASS OVER BLE (Connects directly to "Guardian_Bike_RX")
-    // ─────────────────────────────────────────────────────────────────────────
-    public void triggerEmergencyBikeBypass(final boolean enable) {
-        if (enable && !isBypassEligible()) {
-            broadcastBypassStatus("Bypass locked — Helmet battery is healthy (" + helmetBatteryPct + "%)");
-            return;
-        }
-        try {
-            if (bluetoothAdapter == null) bluetoothAdapter = BluetoothAdapter.getDefaultAdapter();
-            if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled()) {
-                broadcastBypassStatus("Turn ON Bluetooth to send Emergency Bypass to Bike.");
-                return;
-            }
-            final BluetoothLeScanner scanner = bluetoothAdapter.getBluetoothLeScanner();
-            if (scanner == null) {
-                broadcastBypassStatus("BLE Scanner unavailable.");
-                return;
-            }
-            if (isBikeBypassScanning && bikeBypassScanCallback != null) {
-                try { scanner.stopScan(bikeBypassScanCallback); } catch (Exception ignored) {}
-            }
-            isBikeBypassScanning = true;
-            broadcastBypassStatus(enable ? "Scanning for Guardian_Bike_RX..." : "Cancelling bike bypass...");
-
-            bikeBypassScanCallback = new BikeBypassScanCallback(this, enable);
-            scanner.startScan(bikeBypassScanCallback);
-
-            // 10-second scan timeout
-            new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                if (isBikeBypassScanning) {
-                    isBikeBypassScanning = false;
-                    try { scanner.stopScan(bikeBypassScanCallback); } catch (Exception ignored) {}
-                    broadcastBypassStatus("Guardian_Bike_RX not found nearby.");
-                }
-            }, 10000);
-        } catch (SecurityException e) {
-            broadcastBypassStatus("BLE permission missing: " + e.getMessage());
-        }
-    }
-
-    public void onBikeBypassDeviceFound(BluetoothDevice dev, ScanCallback cb, boolean enable) {
-        isBikeBypassScanning = false;
-        try {
-            if (bluetoothAdapter != null && bluetoothAdapter.getBluetoothLeScanner() != null) {
-                bluetoothAdapter.getBluetoothLeScanner().stopScan(cb);
-            }
-        } catch (SecurityException ignored) {}
-        broadcastBypassStatus("Connecting to Guardian_Bike_RX...");
-        connectAndWriteBikeBypass(dev, enable);
-    }
-
-    public void onBikeBypassWriteComplete(boolean success, boolean enable, int status) {
-        if (success) {
-            if (enable) {
-                isEmergencyBypassActive = true;
-                emergencyBypassUsed = true;
-                emergencyBypassExpiresAt = System.currentTimeMillis() + (30L * 60L * 1000L);
-                broadcastBypassStatus("Emergency Bypass ACTIVE (30 min) — Logged to Cloud");
-            } else {
-                isEmergencyBypassActive = false;
-                emergencyBypassExpiresAt = 0;
-                broadcastBypassStatus("Emergency Bypass Deactivated");
-            }
-            dispatchTelemetryToServer(false);
-        } else {
-            broadcastBypassStatus("Bike bypass write failed (" + status + ")");
-        }
-    }
-
-    private void connectAndWriteBikeBypass(BluetoothDevice bikeDevice, final boolean enable) {
-        try {
-            if (bikeBypassGatt != null) {
-                try { bikeBypassGatt.close(); } catch (Exception ignored) {}
-                bikeBypassGatt = null;
-            }
-            BikeBypassGattCallback cb = new BikeBypassGattCallback(this, enable);
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                bikeBypassGatt = bikeDevice.connectGatt(this, false, cb, BluetoothDevice.TRANSPORT_LE);
-            } else {
-                bikeBypassGatt = bikeDevice.connectGatt(this, false, cb);
-            }
-        } catch (SecurityException e) {
-            broadcastBypassStatus("Bike BLE connect error: " + e.getMessage());
-        }
     }
 
     @Override

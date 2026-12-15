@@ -37,11 +37,7 @@ public class HelmetBleScanCallback extends ScanCallback {
         boolean nameMatch = false;
         if (devName != null) {
             String lower = devName.toLowerCase();
-            // Explicitly ignore Bike Receiver ("Guardian_Bike_RX") so Helmet scanner never connects to it
-            if (lower.contains("bike")) {
-                return;
-            }
-            nameMatch = lower.contains("guardian_helmet") || lower.contains("helmet") ||
+            nameMatch = lower.contains("guardian") || lower.contains("helmet") || 
                         lower.contains("esp32") || lower.contains("sankalp");
         }
 

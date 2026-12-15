@@ -53,12 +53,10 @@ export default async function handler(req, res) {
       }
 
       // Safety guard: if BLE is not active, helmet cannot be worn and relay cannot be active
-      // (unless Emergency Battery Bypass is explicitly active)
       if (data.sensors) {
-        const isBypass = data.sensors.emergencyBypassActive === true;
         if (data.sensors.bleConnected === false || data.bleConnected === false) {
           data.sensors.helmetWorn = false;
-          data.sensors.ignitionRelay = isBypass;
+          data.sensors.ignitionRelay = false;
           data.sensors.alcoholAdc = 0;
         }
       }

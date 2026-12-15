@@ -45,13 +45,6 @@ public class MainTelemetryReceiver extends BroadcastReceiver {
             String name = intent.getStringExtra("CONTACT_NAME");
             String phone = intent.getStringExtra("CONTACT_PHONE");
             activity.onCallEscalationUpdate(idx, total, name, phone);
-        } else if ("HELMET_BYPASS_STATUS".equals(action)) {
-            int batt = intent.getIntExtra("BATTERY_PCT", -1);
-            boolean connected = intent.getBooleanExtra("HELMET_CONNECTED", false);
-            boolean eligible = intent.getBooleanExtra("ELIGIBLE", false);
-            boolean active = intent.getBooleanExtra("BYPASS_ACTIVE", false);
-            String note = intent.getStringExtra("NOTE");
-            activity.updateBypassUi(batt, connected, eligible, active, note);
         }
     }
 }

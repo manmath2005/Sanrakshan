@@ -91,10 +91,6 @@ public class MainActivity extends Activity implements View.OnClickListener {
     private Button btnToggleService;
     private Button btnTestSos;
     private Button btnBatteryOpt;
-    private TextView tvBatteryBypassStatus;
-    private Button btnEmergencyBypass;
-    private boolean isBypassEligibleState = true;
-    private boolean isBypassActiveState = false;
 
     private MainTelemetryReceiver telemetryReceiver;
     private boolean isServiceRunning = false;
@@ -230,7 +226,6 @@ public class MainActivity extends Activity implements View.OnClickListener {
         filter.addAction("HELMET_TELEMETRY_UPDATE");
         filter.addAction("HELMET_SOS_TRIGGERED");
         filter.addAction("HELMET_CALL_ESCALATION");
-        filter.addAction("HELMET_BYPASS_STATUS");
 
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(telemetryReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
@@ -239,7 +234,6 @@ public class MainActivity extends Activity implements View.OnClickListener {
         }
 
         applyMorphismDesign();
-        initEmergencyBypassCard();
 
         // 1. Request all critical safety permissions immediately on app launch (Location, SMS, Phone, BLE, Notifications)
         requestAllPermissionsOnFirstLaunch();
@@ -860,7 +854,7 @@ public class MainActivity extends Activity implements View.OnClickListener {
                 String helmetStr = helmet
                     ? "🪖 HELMET: WORN (RIDER DETECTED) ✅"
                     : "⚠️ HELMET: NOT WORN (REMOVED) 🛑";
-                String alcoholStr = (alcohol >= 1400)
+                String alcoholStr = (alcohol >= 2000)
                     ? "🍺 ALCOHOL: DRUNK (" + alcohol + " ADC) 🛑"
                     : "🍺 ALCOHOL: SOBER (" + alcohol + " ADC) ✅";
                 String crashStr = crash
@@ -869,119 +863,10 @@ public class MainActivity extends Activity implements View.OnClickListener {
 
                 if (tvTelemetry != null) {
                     tvTelemetry.setText(helmetStr + "\n" + alcoholStr + "\n" + crashStr);
-                    tvTelemetry.setTextColor((alcohol >= 1400 || crash || !helmet) ? 0xFFEF4444 : 0xFF10B981);
+                    tvTelemetry.setTextColor((alcohol >= 2000 || crash || !helmet) ? 0xFFEF4444 : 0xFF10B981);
                 }
             } catch (Exception ignored) {}
         }
-    }
-
-    private void initEmergencyBypassCard() {
-        try {
-            if (tvTelemetry == null || !(tvTelemetry.getParent() instanceof ViewGroup)) return;
-            ViewGroup parent = (ViewGroup) tvTelemetry.getParent();
-
-            LinearLayout card = new LinearLayout(this);
-            card.setOrientation(LinearLayout.VERTICAL);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.setMargins(0, 18, 0, 10);
-            card.setLayoutParams(lp);
-            card.setPadding(24, 20, 24, 20);
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(0xFF162032);
-            bg.setCornerRadius(20f);
-            bg.setStroke(2, 0xFF334155);
-            card.setBackground(bg);
-
-            tvBatteryBypassStatus = new TextView(this);
-            tvBatteryBypassStatus.setText("🪫 Helmet Offline / Battery Unknown — Emergency Bypass Ready");
-            tvBatteryBypassStatus.setTextColor(0xFFFBBF24);
-            tvBatteryBypassStatus.setTextSize(12.5f);
-            tvBatteryBypassStatus.setPadding(0, 0, 0, 12);
-            card.addView(tvBatteryBypassStatus);
-
-            btnEmergencyBypass = new Button(this);
-            btnEmergencyBypass.setText("⚡ ACTIVATE 30-MIN BIKE BYPASS");
-            btnEmergencyBypass.setTextColor(0xFFFFFFFF);
-            btnEmergencyBypass.setTextSize(12.5f);
-            btnEmergencyBypass.setAllCaps(false);
-            GradientDrawable btnBg = new GradientDrawable();
-            btnBg.setColor(0xFFD97706);
-            btnBg.setCornerRadius(16f);
-            btnEmergencyBypass.setBackground(btnBg);
-            btnEmergencyBypass.setOnClickListener(v -> onEmergencyBypassClicked());
-            card.addView(btnEmergencyBypass);
-
-            int idx = parent.indexOfChild(tvTelemetry);
-            parent.addView(card, idx + 1);
-        } catch (Exception e) {
-            Log.w(TAG, "Bypass card init error: " + e.getMessage());
-        }
-    }
-
-    private void onEmergencyBypassClicked() {
-        if (!isBypassEligibleState && !isBypassActiveState) {
-            Toast.makeText(this, "Bypass is locked while helmet battery is healthy (>15%).", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if (isBypassActiveState) {
-            Intent svc = new Intent(this, HelmetTrackingService.class);
-            svc.setAction("CANCEL_EMERGENCY_BYPASS");
-            startService(svc);
-            return;
-        }
-        new android.app.AlertDialog.Builder(this)
-            .setTitle("⚡ Emergency Bike Bypass (30 Min)")
-            .setMessage("Helmet battery is dead or critically low (<=15%). Connect to Bike Receiver over BLE to unlock ignition for 1 ride (30 min)? This event will be logged on Guardian Cloud.")
-            .setPositiveButton("Unlock Bike", (d, w) -> {
-                Intent svc = new Intent(this, HelmetTrackingService.class);
-                svc.setAction("TRIGGER_EMERGENCY_BYPASS");
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc);
-                else startService(svc);
-            })
-            .setNegativeButton("Cancel", null)
-            .show();
-    }
-
-    public void updateBypassUi(int battPct, boolean helmetConnected, boolean eligible, boolean active, String note) {
-        isBypassEligibleState = eligible;
-        isBypassActiveState = active;
-        if (tvBatteryBypassStatus == null || btnEmergencyBypass == null) return;
-
-        String battLabel;
-        if (helmetConnected && battPct >= 0) {
-            battLabel = (battPct <= 15)
-                ? "🪫 Helmet Battery: " + battPct + "% (CRITICAL <=15%)"
-                : "🔋 Helmet Battery: " + battPct + "% (Healthy)";
-        } else if (helmetConnected) {
-            battLabel = "🔋 Helmet Connected (No Fuel Gauge — Healthy)";
-        } else {
-            battLabel = "🔌 Helmet Offline / Dead Battery";
-        }
-        if (note != null && !note.trim().isEmpty()) {
-            battLabel += "\n" + note;
-        }
-        tvBatteryBypassStatus.setText(battLabel);
-
-        GradientDrawable btnBg = new GradientDrawable();
-        btnBg.setCornerRadius(16f);
-        if (active) {
-            tvBatteryBypassStatus.setTextColor(0xFF34D399);
-            btnEmergencyBypass.setText("🛑 CANCEL ACTIVE BIKE BYPASS (30M)");
-            btnEmergencyBypass.setEnabled(true);
-            btnBg.setColor(0xFFDC2626);
-        } else if (eligible) {
-            tvBatteryBypassStatus.setTextColor(0xFFFBBF24);
-            btnEmergencyBypass.setText("⚡ ACTIVATE 30-MIN BIKE BYPASS");
-            btnEmergencyBypass.setEnabled(true);
-            btnBg.setColor(0xFFD97706);
-        } else {
-            tvBatteryBypassStatus.setTextColor(0xFF94A3B8);
-            btnEmergencyBypass.setText("🔒 BYPASS LOCKED (HELMET BATTERY OK)");
-            btnEmergencyBypass.setEnabled(false);
-            btnBg.setColor(0xFF334155);
-        }
-        btnEmergencyBypass.setBackground(btnBg);
     }
 
     public void showSosAlertUi(String reason, double lat, double lng, int count) {
