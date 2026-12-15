@@ -6,7 +6,7 @@
 
 import { initMap, updateRiderLocation, centerOnRider, toggleTrail, switchBasemap, toggleTraffic, resizeMap } from './map-tracker.js';
 import { updateTelemetry, renderSosHistoryList } from './telemetry-hud.js';
-import { triggerEmergencyAlert, dismissEmergencyAlert } from './safety-controls.js';
+import { triggerEmergencyAlert, dismissEmergencyAlert, resetEmergencyAlertState } from './safety-controls.js';
 import { syncManager } from './firebase-sync.js';
 import { startPhoneGpsBroadcaster, stopPhoneGpsBroadcaster } from './phone-transmitter.js';
 
@@ -88,8 +88,11 @@ function handleIncomingTelemetry(telemetry, riderInfo) {
   const activeProfile = riderInfo || getRiderProfile(currentRideId);
   updateTelemetry(telemetry, activeProfile);
 
-  // 3. Handle Emergency Alerts
-  if (isEmergency && loc.latitude && loc.longitude) {
+  // 3. Handle Emergency Alerts (ignore stale cached packets older than 35s, and reset when crash clears)
+  const packetTs = telemetry.receivedAt || telemetry.timestamp || 0;
+  const isFreshPacket = packetTs === 0 || (Date.now() - packetTs < 35000);
+
+  if (isEmergency && isFreshPacket && loc.latitude && loc.longitude) {
     triggerEmergencyAlert({
       ...telemetry.alerts,
       latitude: loc.latitude,
@@ -97,6 +100,8 @@ function handleIncomingTelemetry(telemetry, riderInfo) {
       totalG: telemetry.sensors.totalG,
       emergencyContact: activeProfile.emergencyContact
     });
+  } else if (!isEmergency) {
+    resetEmergencyAlertState();
   }
 }
 
